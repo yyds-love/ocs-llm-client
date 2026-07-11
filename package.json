@@ -1,0 +1,44 @@
+{
+	"name": "ocs-llm-client",
+	"version": "0.1.0",
+	"description": "Desktop LLM adapter that exposes an OCS-compatible answer API.",
+	"private": true,
+	"main": "src/main.js",
+	"scripts": {
+		"start": "chcp.com 65001 >NUL 2>NUL && electron .",
+		"server": "chcp.com 65001 >NUL 2>NUL && node src/server.js",
+		"check": "chcp.com 65001 >NUL 2>NUL && node --check src/server.js && node --check src/main.js && node --check src/preload.js && node --check src/lib/encoding.js && node --check src/lib/config-store.js && node --check src/lib/http-server.js && node --check src/lib/llm-provider.js && node --check src/lib/answer-normalizer.js && node --check src/lib/answer-guard.js && node --check src/lib/provider-presets.js && node --check tests/behavior.test.js",
+		"test": "chcp.com 65001 >NUL 2>NUL && node tests/behavior.test.js",
+		"build:win": "chcp.com 65001 >NUL 2>NUL && electron-builder --win nsis portable"
+	},
+	"devDependencies": {
+		"electron": "^31.7.7",
+		"electron-builder": "^24.13.3"
+	},
+	"build": {
+		"appId": "cn.ocsjs.llmclient",
+		"productName": "OCS LLM Client",
+		"directories": {
+			"output": "release"
+		},
+		"files": [
+			"src/**/*",
+			"assets/**/*",
+			"package.json"
+		],
+		"win": {
+			"icon": "assets/icon.ico",
+			"target": [
+				"nsis",
+				"portable"
+			]
+		},
+		"nsis": {
+			"oneClick": false,
+			"allowToChangeInstallationDirectory": true,
+			"createDesktopShortcut": true,
+			"createStartMenuShortcut": true,
+			"shortcutName": "OCS LLM Client"
+		}
+	}
+}
