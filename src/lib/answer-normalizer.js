@@ -188,6 +188,12 @@ function normalizeModelAnswer(modelText, payload) {
 		parsed.data?.answers ??
 		parsed.choice ??
 		parsed.choices;
+	const conflictingSingleAnswer = payload.type === 'single' ? compactChoiceLetters(rawAnswer) : '';
+	if (conflictingSingleAnswer.length > 1) {
+		throw new Error(
+			`单选题识别到多个答案字母 ${conflictingSingleAnswer}，可能取到了相邻行答案。请同时核对题干、选项和原图答案列。`
+		);
+	}
 
 	const answerList = (Array.isArray(rawAnswer) ? rawAnswer : splitAnswerByQuestionType(String(rawAnswer ?? ''), payload)).flatMap((item) =>
 		expandCompactChoiceAnswer(String(item || ''), payload)
@@ -241,6 +247,13 @@ function normalizeModelAnswer(modelText, payload) {
 		confidence: normalizeConfidence(parsed.confidence),
 		raw: parsed
 	};
+}
+
+function compactChoiceLetters(value) {
+	const text = (Array.isArray(value) ? value.join('') : String(value || ''))
+		.replace(/[\s,，、;；|.。:：()（）\[\]【】]/g, '')
+		.toUpperCase();
+	return /^[A-Z]+$/.test(text) ? text : '';
 }
 
 function splitAnswer(answer) {

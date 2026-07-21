@@ -1,44 +1,30 @@
 {
-	"name": "ocs-llm-client",
-	"version": "0.1.0",
-	"description": "Desktop LLM adapter that exposes an OCS-compatible answer API.",
+	"name": "question-bank-service",
+	"version": "0.2.0",
+	"description": "Local-first question bank, image import, search, and LLM answer service.",
 	"private": true,
-	"main": "src/main.js",
+	"main": "src/server.js",
 	"scripts": {
-		"start": "chcp.com 65001 >NUL 2>NUL && electron .",
-		"server": "chcp.com 65001 >NUL 2>NUL && node src/server.js",
-		"check": "chcp.com 65001 >NUL 2>NUL && node --check src/server.js && node --check src/main.js && node --check src/preload.js && node --check src/lib/encoding.js && node --check src/lib/config-store.js && node --check src/lib/http-server.js && node --check src/lib/llm-provider.js && node --check src/lib/answer-normalizer.js && node --check src/lib/answer-guard.js && node --check src/lib/provider-presets.js && node --check tests/behavior.test.js",
-		"test": "chcp.com 65001 >NUL 2>NUL && node tests/behavior.test.js",
-		"build:win": "chcp.com 65001 >NUL 2>NUL && electron-builder --win nsis portable"
+		"start": "node --env-file-if-exists=.env src/server.js",
+		"dev": "node --env-file-if-exists=.env --watch src/server.js",
+		"check": "node scripts/check.js",
+		"test": "node --test tests/question-bank.test.js",
+		"test:ui": "node scripts/ui-smoke.js",
+		"android:assets": "node scripts/generate-android-assets.js",
+		"android:sync": "npx cap sync android",
+		"android:build": "android\\gradlew.bat -p android assembleDebug"
+	},
+	"engines": {
+		"node": ">=24.0.0"
+	},
+	"dependencies": {
+		"@capacitor/android": "^8.4.1",
+		"@capacitor/core": "^8.4.1",
+		"lucide-static": "^1.24.0",
+		"sharp": "^0.35.3"
 	},
 	"devDependencies": {
-		"electron": "^31.7.7",
-		"electron-builder": "^24.13.3"
-	},
-	"build": {
-		"appId": "cn.ocsjs.llmclient",
-		"productName": "OCS LLM Client",
-		"directories": {
-			"output": "release"
-		},
-		"files": [
-			"src/**/*",
-			"assets/**/*",
-			"package.json"
-		],
-		"win": {
-			"icon": "assets/icon.ico",
-			"target": [
-				"nsis",
-				"portable"
-			]
-		},
-		"nsis": {
-			"oneClick": false,
-			"allowToChangeInstallationDirectory": true,
-			"createDesktopShortcut": true,
-			"createStartMenuShortcut": true,
-			"shortcutName": "OCS LLM Client"
-		}
+		"@capacitor/cli": "^8.4.1",
+		"playwright-core": "^1.61.1"
 	}
 }

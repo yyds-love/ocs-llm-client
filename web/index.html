@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+		<meta name="theme-color" content="#f7f8fa">
+		<title>题库助手</title>
+		<link rel="icon" href="/icons/app-logo.png" type="image/png">
+		<link rel="manifest" href="/manifest.webmanifest">
+		<link rel="stylesheet" href="/app.css">
+	</head>
+	<body>
+		<div class="app-shell">
+			<aside class="sidebar" aria-label="主导航">
+				<div class="brand">
+					<div class="brand-mark"><img src="/icons/app-logo.png" alt=""></div>
+					<div><strong>题库助手</strong><span>LOCAL FIRST</span></div>
+				</div>
+				<nav class="side-nav">
+					<button class="nav-button active" type="button" data-page="search"><img src="/icons/search.svg" alt=""><span>搜题</span></button>
+					<button class="nav-button" type="button" data-page="import"><img src="/icons/images.svg" alt=""><span>导入</span></button>
+					<button class="nav-button" type="button" data-page="review"><img src="/icons/book-open-check.svg" alt=""><span>待确认</span><em class="nav-count" data-review-count hidden>0</em></button>
+					<button class="nav-button" type="button" data-page="library"><img src="/icons/database.svg" alt=""><span>题库</span></button>
+					<button class="nav-button" type="button" data-page="model"><img src="/icons/settings-2.svg" alt=""><span>模型</span></button>
+				</nav>
+				<div class="service-state"><span class="status-dot" id="sidebar-status-dot"></span><div><strong id="sidebar-status">初始化中</strong><span id="sidebar-count">0 道题</span></div></div>
+			</aside>
+
+			<main class="workspace">
+				<header class="topbar">
+					<div class="mobile-brand"><img src="/icons/app-logo.png" alt=""><div><p class="context-label">QUESTION BANK</p><h1 id="page-title">搜题</h1></div></div>
+					<div class="topbar-actions">
+						<span class="health-pill" id="health-pill"><span class="status-dot"></span><span>识别服务</span></span>
+						<button class="icon-button" id="token-button" type="button" title="设置识别服务"><img src="/icons/key-round.svg" alt=""></button>
+					</div>
+				</header>
+
+				<section class="page active" data-page-panel="search">
+					<div class="storage-band">
+						<div class="storage-icon"><img src="/icons/database.svg" alt=""></div>
+						<div class="storage-copy"><span>服务器题库</span><div><strong id="server-count">0</strong><em>道题</em></div><small id="server-state">等待连接</small></div>
+						<button class="band-action" type="button" data-page="library">管理</button>
+					</div>
+
+					<form class="search-bar" id="search-form">
+						<img src="/icons/search.svg" alt="">
+						<input id="search-input" name="q" type="search" autocomplete="off" placeholder="输入题目关键词" aria-label="题目关键词">
+						<button class="primary-icon-button" type="submit" title="搜索"><img src="/icons/arrow-right.svg" alt=""></button>
+					</form>
+
+					<div class="native-tools" id="native-tools" hidden>
+						<div><span class="tool-icon"><img src="/icons/scan-search.svg" alt=""></span><div><strong>悬浮搜题</strong><span id="overlay-state">未开启</span></div></div>
+						<button class="secondary-button" id="overlay-toggle" type="button">开启</button>
+					</div>
+
+					<div class="section-heading"><div><h2>匹配结果</h2><p id="search-summary">等待搜索</p></div></div>
+					<div class="result-list" id="search-results">
+						<div class="empty-state"><img src="/icons/scan-search.svg" alt=""><strong>输入关键词开始检索</strong><span>查询服务器题库</span></div>
+					</div>
+				</section>
+
+				<section class="page" data-page-panel="import">
+					<div class="page-lead"><div><span class="lead-index">01</span><div><h2>图片导入</h2><p id="file-summary">尚未选择图片</p></div></div><button class="text-button" id="clear-files" type="button" disabled><img src="/icons/trash-2.svg" alt="">清空</button></div>
+					<label class="upload-zone" id="upload-zone">
+						<input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/tiff,image/avif,.jpg,.jpeg,.jpe,.jfif,.png,.webp,.gif,.tif,.tiff,.avif" multiple>
+						<span class="upload-icon"><img src="/icons/upload-cloud.svg" alt=""></span>
+						<strong>选择题目图片</strong>
+						<span>最多 20 张</span>
+					</label>
+					<div class="file-list" id="file-list"></div>
+					<div class="action-row"><button class="primary-button" id="upload-button" type="button" disabled><img src="/icons/send.svg" alt="">上传并识别</button></div>
+
+					<div class="page-lead separated"><div><span class="lead-index">02</span><div><h2>识别任务</h2><p id="job-updated">暂无任务</p></div></div><button class="icon-button" id="refresh-job" type="button" title="刷新任务" disabled><img src="/icons/refresh-cw.svg" alt=""></button></div>
+					<div class="job-panel" id="job-panel">
+						<div class="empty-state compact"><img src="/icons/activity.svg" alt=""><strong>暂无识别任务</strong></div>
+					</div>
+
+					<div class="import-results-section" id="import-results-section" hidden>
+						<div class="page-lead separated"><div><span class="lead-index">03</span><div><h2>导入结果</h2><p id="import-results-summary">等待识别完成</p></div></div></div>
+						<div class="result-tabs" id="import-result-tabs" role="tablist" aria-label="导入结果分类">
+							<button type="button" role="tab" data-result-filter="pending_review">待确认 <span>0</span></button>
+							<button type="button" role="tab" data-result-filter="duplicate">重复跳过 <span>0</span></button>
+							<button type="button" role="tab" data-result-filter="saved">已入库 <span>0</span></button>
+						</div>
+						<div class="import-result-list" id="import-result-list"></div>
+						<nav class="pagination" id="import-result-pagination" aria-label="导入结果分页" hidden>
+							<button class="pagination-button" id="import-result-previous" type="button" title="上一页"><img class="previous-icon" src="/icons/arrow-right.svg" alt=""></button>
+							<span id="import-result-page-label">第 1 / 1 页</span>
+							<button class="pagination-button" id="import-result-next" type="button" title="下一页"><img src="/icons/arrow-right.svg" alt=""></button>
+						</nav>
+					</div>
+				</section>
+
+				<section class="page" data-page-panel="review">
+					<div class="page-lead"><div><span class="lead-index">RV</span><div><h2>待确认题目</h2><p id="pending-review-summary">正在读取待确认题目</p></div></div><button class="icon-button" id="refresh-pending-reviews" type="button" title="刷新待确认题目"><img src="/icons/refresh-cw.svg" alt=""></button></div>
+					<div class="import-result-list" id="pending-review-list">
+						<div class="empty-state"><img src="/icons/book-open-check.svg" alt=""><strong>暂无待确认题目</strong></div>
+					</div>
+					<nav class="pagination" id="pending-review-pagination" aria-label="待确认题目分页" hidden>
+						<button class="pagination-button" id="pending-review-previous" type="button" title="上一页"><img class="previous-icon" src="/icons/arrow-right.svg" alt=""></button>
+						<span id="pending-review-page-label">第 1 / 1 页</span>
+						<button class="pagination-button" id="pending-review-next" type="button" title="下一页"><img src="/icons/arrow-right.svg" alt=""></button>
+					</nav>
+				</section>
+
+				<section class="page" data-page-panel="library">
+					<div class="page-lead"><div><span class="lead-index">DB</span><div><h2>服务器题库</h2><p id="library-summary">0 道题</p></div></div></div>
+					<div class="library-actions">
+						<label class="page-size-control"><span>每页</span><select id="library-page-size" aria-label="题库每页条数"><option value="5">5</option><option value="10">10</option><option value="20">20</option><option value="50">50</option><option value="100">100</option><option value="200">200</option></select><span>条</span></label>
+						<span class="library-actions-spacer"></span>
+						<button class="secondary-button" id="refresh-library" type="button"><img src="/icons/refresh-cw.svg" alt="">刷新题库</button>
+						<button class="secondary-button danger-button" id="clear-library" type="button"><img src="/icons/trash-2.svg" alt="">清空题库</button>
+					</div>
+					<div class="library-list" id="library-list">
+						<div class="empty-state"><img src="/icons/database.svg" alt=""><strong>服务器题库为空</strong><span>识别完成后会自动入库</span></div>
+					</div>
+					<nav class="pagination" id="library-pagination" aria-label="题库分页" hidden>
+						<button class="pagination-button" id="library-previous" type="button" title="上一页"><img class="previous-icon" src="/icons/arrow-right.svg" alt=""></button>
+						<span id="library-page-label">第 1 / 1 页</span>
+						<button class="pagination-button" id="library-next" type="button" title="下一页"><img src="/icons/arrow-right.svg" alt=""></button>
+					</nav>
+				</section>
+
+				<section class="page" data-page-panel="model">
+					<form id="model-form" autocomplete="off">
+						<div class="settings-band">
+							<div class="band-heading"><div class="band-icon"><img src="/icons/message-square-code.svg" alt=""></div><div><h2>文本模型</h2><p id="text-config-state">未检查</p></div><button class="secondary-button" id="test-text" type="button"><img src="/icons/plug-zap.svg" alt="">测试</button></div>
+							<div class="field-grid">
+								<label class="field"><span>服务商</span><select id="provider-preset"><option value="custom">自定义</option><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="siliconflow">硅基流动</option><option value="ollama">Ollama</option></select></label>
+								<label class="field field-wide"><span>API Base URL</span><input id="base-url" type="url" required placeholder="https://api.example.com/v1"></label>
+								<label class="field field-wide"><span>API Key</span><div class="input-with-action"><input id="api-key" type="password" placeholder="sk-..." spellcheck="false"><button class="input-icon" type="button" data-reveal="api-key" title="显示或隐藏密钥"><img src="/icons/eye.svg" alt=""></button></div></label>
+								<label class="field"><span>模型</span><div class="input-with-action"><input id="model-name" required placeholder="gpt-4o-mini"><button class="input-icon" id="fetch-text-models" type="button" title="获取模型"><img src="/icons/refresh-cw.svg" alt=""></button></div></label>
+							</div>
+							<details class="model-picker" id="text-model-picker" hidden>
+								<summary>
+									<span class="model-picker-title"><strong>候选模型</strong><em id="text-model-count">0 个</em></span>
+									<span class="model-picker-disclosure" aria-hidden="true"><span></span><img src="/icons/arrow-right.svg" alt=""></span>
+								</summary>
+								<div class="model-picker-panel">
+									<div class="model-options" id="text-model-options" role="listbox" aria-label="文本模型候选"></div>
+									<div class="model-picker-footer"><span id="text-model-choice">未选择</span><button class="secondary-button model-apply" id="apply-text-model" type="button" disabled>应用模型</button></div>
+								</div>
+							</details>
+						</div>
+
+						<div class="settings-band">
+							<div class="band-heading"><div class="band-icon vision"><img src="/icons/scan-text.svg" alt=""></div><div><h2>视觉模型</h2><p id="vision-config-state">未检查</p></div><label class="switch"><input id="vision-enabled" type="checkbox"><span></span><em>启用</em></label></div>
+							<div id="vision-fields">
+								<label class="check-row"><input id="reuse-text-config" type="checkbox"><span>复用文本模型的 URL 和 API Key</span></label>
+								<div class="field-grid">
+									<label class="field field-wide"><span>视觉 API Base URL</span><input id="vision-base-url" type="url" placeholder="https://api.example.com/v1"></label>
+									<label class="field field-wide"><span>视觉 API Key</span><div class="input-with-action"><input id="vision-api-key" type="password" placeholder="留空则使用文本模型密钥" spellcheck="false"><button class="input-icon" type="button" data-reveal="vision-api-key" title="显示或隐藏密钥"><img src="/icons/eye.svg" alt=""></button></div></label>
+									<label class="field"><span>视觉模型</span><div class="input-with-action"><input id="vision-model" placeholder="gpt-4o"><button class="input-icon" id="fetch-vision-models" type="button" title="获取模型"><img src="/icons/refresh-cw.svg" alt=""></button></div></label>
+								</div>
+								<details class="model-picker" id="vision-model-picker" hidden>
+									<summary>
+										<span class="model-picker-title"><strong>候选模型</strong><em id="vision-model-count">0 个</em></span>
+										<span class="model-picker-disclosure" aria-hidden="true"><span></span><img src="/icons/arrow-right.svg" alt=""></span>
+									</summary>
+									<div class="model-picker-panel">
+										<div class="model-options" id="vision-model-options" role="listbox" aria-label="视觉模型候选"></div>
+										<div class="model-picker-footer"><span id="vision-model-choice">未选择</span><button class="secondary-button model-apply" id="apply-vision-model" type="button" disabled>应用模型</button></div>
+									</div>
+								</details>
+								<div class="inline-actions"><button class="secondary-button" id="test-vision" type="button"><img src="/icons/plug-zap.svg" alt="">测试视觉模型</button></div>
+							</div>
+						</div>
+
+						<div class="settings-band">
+							<div class="band-heading"><div class="band-icon guard"><img src="/icons/shield-check.svg" alt=""></div><div><h2>准确性保护</h2><p>答案入库阈值</p></div><output id="confidence-output">75%</output></div>
+							<label class="range-row"><span>最低置信度</span><input id="min-confidence" type="range" min="0.5" max="0.95" step="0.05" value="0.75"></label>
+							<label class="check-row"><input id="block-low-confidence" type="checkbox"><span>低于阈值时转为人工确认</span></label>
+						</div>
+
+						<div class="form-footer"><span id="save-state">配置尚未保存</span><button class="primary-button" type="submit"><img src="/icons/save.svg" alt="">保存配置</button></div>
+					</form>
+				</section>
+			</main>
+
+			<nav class="bottom-nav" aria-label="移动端导航">
+				<button class="bottom-nav-button active" type="button" data-page="search"><img src="/icons/search.svg" alt=""><span>搜题</span></button>
+				<button class="bottom-nav-button" type="button" data-page="import"><img src="/icons/images.svg" alt=""><span>导入</span></button>
+				<button class="bottom-nav-button" type="button" data-page="review"><img src="/icons/book-open-check.svg" alt=""><span>待确认</span><em class="nav-count" data-review-count hidden>0</em></button>
+				<button class="bottom-nav-button" type="button" data-page="library"><img src="/icons/database.svg" alt=""><span>题库</span></button>
+				<button class="bottom-nav-button" type="button" data-page="model"><img src="/icons/settings-2.svg" alt=""><span>模型</span></button>
+			</nav>
+		</div>
+
+		<dialog id="token-dialog">
+			<form method="dialog" class="dialog-panel" id="token-form">
+				<div class="dialog-heading"><div><p class="context-label">RECOGNITION SERVICE</p><h2>识别服务</h2></div><button class="icon-button" value="cancel" title="关闭"><img src="/icons/x.svg" alt=""></button></div>
+				<label class="field field-wide"><span>服务器地址</span><input id="api-base-url" type="url" placeholder="http://192.168.1.10:32145"></label>
+				<div class="connection-shortcut" id="current-server-row"><span id="current-server-origin"></span><button class="secondary-button" id="use-current-server" type="button">使用当前网页</button></div>
+				<label class="field field-wide"><span>API Token</span><input id="api-token" type="password" placeholder="访问令牌" spellcheck="false"></label>
+				<div class="dialog-actions"><button class="secondary-button" value="cancel">取消</button><button class="primary-button" id="save-token" value="default">保存</button></div>
+			</form>
+		</dialog>
+
+		<div class="toast" id="toast" role="status" aria-live="polite"></div>
+		<script src="/app.js"></script>
+	</body>
+</html>

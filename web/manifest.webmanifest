@@ -1,0 +1,9 @@
+{
+	"name": "题库工作台",
+	"short_name": "题库",
+	"start_url": "/",
+	"display": "standalone",
+	"background_color": "#f4f5f2",
+	"theme_color": "#f4f5f2",
+	"lang": "zh-CN"
+}

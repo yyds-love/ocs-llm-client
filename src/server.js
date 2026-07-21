@@ -1,33 +1,64 @@
-const { configureUtf8Console } = require('./lib/encoding');
-const { flushCache, loadConfig } = require('./lib/config-store');
-const { createRuntime, startServer, stopServer } = require('./lib/http-server');
+const { config } = require('./config');
+const { openDatabase } = require('./db/database');
+const { ImportRepository } = require('./db/import-repository');
+const { QuestionRepository } = require('./db/question-repository');
+const { createApiServer } = require('./http/api-server');
+const { ImportProcessor } = require('./services/import-processor');
+const { ImportResultService } = require('./services/import-result-service');
+const { ModelSettingsStore } = require('./services/model-settings-store');
+const { QuestionService } = require('./services/question-service');
+const path = require('node:path');
 
-configureUtf8Console();
+if (!isLoopbackHost(config.host) && !config.apiToken) {
+	throw new Error('监听非本机地址时必须设置 API_TOKEN');
+}
 
-const config = loadConfig();
-const runtime = createRuntime();
+const database = openDatabase(config.databasePath);
+const modelSettings = new ModelSettingsStore({ dataDir: config.dataDir, defaults: config.model });
+Object.assign(config.model, modelSettings.load());
+const questions = new QuestionRepository(database);
+const imports = new ImportRepository(database);
+const questionService = new QuestionService({
+	questions,
+	modelConfig: config.model,
+	searchAnswerThreshold: config.searchAnswerThreshold
+});
+const importProcessor = new ImportProcessor({ imports, questions, modelConfig: config.model });
+const importResults = new ImportResultService({ imports, questions, questionService });
+const server = createApiServer({
+	config,
+	database,
+	questions,
+	imports,
+	questionService,
+	importProcessor,
+	importResults,
+	modelSettings,
+	modelConfig: config.model,
+	staticDir: path.join(__dirname, '..', 'web')
+});
 
-const server = startServer(runtime, config.port);
-
-server.on('listening', () => {
-	console.log(`OCS LLM client API listening on http://127.0.0.1:${config.port}`);
-	console.log('Health check: GET /health');
+server.listen(config.port, config.host, () => {
+	console.log(`Question bank API listening on http://${config.host}:${config.port}`);
+	console.log(`SQLite database: ${config.databasePath}`);
+	const resumed = importProcessor.resumePending();
+	if (resumed.length) console.log(`Resumed ${resumed.length} pending import task(s)`);
 });
 
 server.on('error', (error) => {
-	console.error(`OCS LLM client API failed to start: ${error.message}`);
-	if (error.code === 'EADDRINUSE') {
-		console.error(
-			`Port ${config.port} is already in use. Change the port in the desktop client or close the other instance.`
-		);
-	}
+	console.error(`Question bank API failed to start: ${error.message}`);
 	process.exitCode = 1;
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
-	process.once(signal, async () => {
-		flushCache();
-		await stopServer(runtime);
-		process.exit(signal === 'SIGINT' ? 130 : 143);
+	process.once(signal, () => {
+		server.close(() => {
+			database.close();
+			process.exit(signal === 'SIGINT' ? 130 : 143);
+		});
 	});
+}
+
+function isLoopbackHost(host) {
+	return ['127.0.0.1', 'localhost', '::1'].includes(String(host).toLowerCase());
 }

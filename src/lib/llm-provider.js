@@ -167,7 +167,7 @@ async function listModels(config) {
 
 				const responseText = await response.text();
 				if (isHtmlResponse(responseText, response.headers.get('content-type'))) {
-					const error = createHtmlResponseError(endpoint);
+					const error = createHtmlResponseError(endpoint, response.status);
 					if (shouldTryNextEndpoint(error, endpoint, endpoints)) {
 						lastError = error;
 						continue;
@@ -545,7 +545,7 @@ async function requestChatCompletion(endpoint, config, payload, options) {
 
 		const responseText = await response.text();
 		if (isHtmlResponse(responseText, response.headers.get('content-type'))) {
-			throw createHtmlResponseError(endpoint);
+			throw createHtmlResponseError(endpoint, response.status);
 		}
 		const data = parseResponseBody(responseText);
 
@@ -560,7 +560,7 @@ async function requestChatCompletion(endpoint, config, payload, options) {
 
 		const content = extractCompletionContent(data);
 		if (isHtmlResponse(content)) {
-			throw createHtmlResponseError(endpoint);
+			throw createHtmlResponseError(endpoint, response.status, 'content');
 		}
 		if (!content) throw new Error('大模型返回内容为空');
 		return content;
@@ -649,11 +649,21 @@ function serializeError(error) {
 	};
 }
 
-function createHtmlResponseError(endpoint) {
-	const error = new Error(
-		`模型接口返回了网页 HTML，不是 OpenAI 兼容的 JSON 响应。请检查接口地址是否填成了控制台网页地址，通常需要填写服务商提供的 API 根地址，例如 https://域名/v1（请求地址：${endpoint}）`
-	);
-	error.status = 404;
+function createHtmlResponseError(endpoint, status, source = 'response') {
+	const httpStatus = Number(status);
+	const statusLabel = Number.isFinite(httpStatus) ? `HTTP ${httpStatus}` : '未知状态';
+	let message;
+
+	if (httpStatus === 429 || httpStatus >= 500) {
+		message = `模型服务暂时返回了 HTML 错误页（${statusLabel}），可能是模型网关或上游服务异常，系统将按重试配置再次请求。`;
+	} else if (source === 'content') {
+		message = `模型返回的消息内容是 HTML，而不是答案 JSON（${statusLabel}）。请确认所选模型支持当前请求格式。`;
+	} else {
+		message = `模型接口返回了网页 HTML，而不是 OpenAI 兼容的 JSON 响应（${statusLabel}）。请检查 API 根地址是否正确，例如 https://域名/v1。`;
+	}
+
+	const error = new Error(`${message}（请求地址：${endpoint}）`);
+	error.status = Number.isFinite(httpStatus) ? httpStatus : undefined;
 	error.endpoint = endpoint;
 	error.htmlResponse = true;
 	return error;
