@@ -60,14 +60,15 @@
 				</section>
 
 				<section class="page" data-page-panel="import">
-					<div class="page-lead"><div><span class="lead-index">01</span><div><h2>图片导入</h2><p id="file-summary">尚未选择图片</p></div></div><button class="text-button" id="clear-files" type="button" disabled><img src="/icons/trash-2.svg" alt="">清空</button></div>
+					<div class="page-lead"><div><span class="lead-index">01</span><div><h2>文件导入</h2><p id="file-summary" aria-live="polite">尚未选择文件</p></div></div><button class="text-button" id="clear-files" type="button" disabled><img src="/icons/trash-2.svg" alt="">清空</button></div>
 					<label class="upload-zone" id="upload-zone">
-						<input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/tiff,image/avif,.jpg,.jpeg,.jpe,.jfif,.png,.webp,.gif,.tif,.tiff,.avif" multiple>
+						<input id="image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/tiff,image/avif,.jpg,.jpeg,.jpe,.jfif,.png,.webp,.gif,.tif,.tiff,.avif,.docx,.xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple aria-label="选择图片、Word、Excel 或 CSV 文件">
 						<span class="upload-icon"><img src="/icons/upload-cloud.svg" alt=""></span>
-						<strong>选择题目图片</strong>
-						<span>最多 20 张</span>
+						<strong>选择题目文件</strong>
+						<span>支持图片、DOCX、XLSX、CSV；最多 24 个文件（图片最多 20 张），单个 12 MB，批次不超过 29 MB</span>
 					</label>
-					<div class="file-list" id="file-list"></div>
+					<div class="file-list" id="file-list" aria-live="polite"></div>
+					<label class="check-row import-ai-option"><input id="ai-fill-answers" type="checkbox" disabled><span>AI 补充缺失答案<small>AI 生成答案会标记来源并进入待确认</small></span></label>
 					<div class="action-row"><button class="primary-button" id="upload-button" type="button" disabled><img src="/icons/send.svg" alt="">上传并识别</button></div>
 
 					<div class="page-lead separated"><div><span class="lead-index">02</span><div><h2>识别任务</h2><p id="job-updated">暂无任务</p></div></div><button class="icon-button" id="refresh-job" type="button" title="刷新任务" disabled><img src="/icons/refresh-cw.svg" alt=""></button></div>
@@ -101,6 +102,21 @@
 						<span id="pending-review-page-label">第 1 / 1 页</span>
 						<button class="pagination-button" id="pending-review-next" type="button" title="下一页"><img src="/icons/arrow-right.svg" alt=""></button>
 					</nav>
+
+					<div class="answer-attempt-section">
+						<div class="page-lead separated">
+							<div><span class="lead-index">QA</span><div><h2>答题失败与复核</h2><p id="answer-attempt-summary">正在读取答题记录</p></div></div>
+							<button class="icon-button" id="refresh-answer-attempts" type="button" title="刷新答题记录"><img src="/icons/refresh-cw.svg" alt=""></button>
+						</div>
+						<div class="answer-attempt-list" id="answer-attempt-list" aria-live="polite">
+							<div class="empty-state"><img src="/icons/circle-check.svg" alt=""><strong>暂无答题失败记录</strong></div>
+						</div>
+						<nav class="pagination" id="answer-attempt-pagination" aria-label="答题记录分页" hidden>
+							<button class="pagination-button" id="answer-attempt-previous" type="button" title="上一页"><img class="previous-icon" src="/icons/arrow-right.svg" alt=""></button>
+							<span id="answer-attempt-page-label">第 1 / 1 页</span>
+							<button class="pagination-button" id="answer-attempt-next" type="button" title="下一页"><img src="/icons/arrow-right.svg" alt=""></button>
+						</nav>
+					</div>
 				</section>
 
 				<section class="page" data-page-panel="library">
@@ -174,6 +190,9 @@
 
 						<div class="form-footer"><span id="save-state">配置尚未保存</span><button class="primary-button" type="submit"><img src="/icons/save.svg" alt="">保存配置</button></div>
 					</form>
+					<div class="settings-band app-update" id="app-update" hidden>
+						<div class="band-heading"><div class="band-icon"><img src="/icons/refresh-cw.svg" alt=""></div><div><h2>应用更新</h2><p id="app-update-state">当前版本 —</p></div><button class="secondary-button" id="check-update" type="button"><img src="/icons/refresh-cw.svg" alt="">检查更新</button></div>
+					</div>
 				</section>
 			</main>
 
@@ -194,6 +213,15 @@
 				<label class="field field-wide"><span>API Token</span><input id="api-token" type="password" placeholder="访问令牌" spellcheck="false"></label>
 				<div class="dialog-actions"><button class="secondary-button" value="cancel">取消</button><button class="primary-button" id="save-token" value="default">保存</button></div>
 			</form>
+		</dialog>
+
+		<dialog id="update-dialog">
+			<div class="dialog-panel">
+				<div class="dialog-heading"><div><p class="context-label">APP UPDATE</p><h2>发现新版本</h2></div><button class="icon-button" id="update-dialog-close" title="关闭"><img src="/icons/x.svg" alt=""></button></div>
+				<div class="update-summary"><span>当前版本 <strong id="update-current-version">-</strong></span><span>最新版本 <strong id="update-latest-version">-</strong></span></div>
+				<p class="update-notes" id="update-notes"></p>
+				<div class="dialog-actions"><button class="secondary-button" id="update-cancel" type="button">取消</button><button class="primary-button" id="update-confirm" type="button"><img src="/icons/refresh-cw.svg" alt="">立即更新</button></div>
+			</div>
 		</dialog>
 
 		<div class="toast" id="toast" role="status" aria-live="polite"></div>

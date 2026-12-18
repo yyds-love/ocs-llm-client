@@ -1,4 +1,5 @@
 const { buildPrompt, normalizeModelAnswer } = require('./answer-normalizer');
+const sharp = require('sharp');
 
 const VISION_TEST_IMAGE =
 	'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGO4o6ZGU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAIjyoD0k0I5JAAAAAElFTkSuQmCC';
@@ -6,23 +7,26 @@ const imageDataUrlCache = new Map();
 const MAX_IMAGE_CACHE_ITEMS = 80;
 const MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_IMAGE_DOWNLOADS = 2;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 let imageDataUrlCacheBytes = 0;
 let activeImageDownloads = 0;
 const imageDownloadQueue = [];
 
-async function askLLM(config, payload) {
+async function askLLM(config, payload, options = {}) {
 	const route = resolveModelRoute(config, payload);
 
 	try {
-		return await requestLLMWithRoute(route, payload);
+		return await requestLLMWithRoute(route, payload, options);
 	} catch (error) {
+		if (options.signal?.aborted) throw options.signal.reason instanceof Error ? options.signal.reason : error;
 		if (!shouldFallbackToVision(config, route, error)) {
 			throw error;
 		}
 
 		const fallbackRoute = resolveVisionFallbackRoute(config, payload);
 		try {
-			const result = await requestLLMWithRoute(fallbackRoute, payload);
+			const result = await requestLLMWithRoute(fallbackRoute, payload, options);
 			const textModelError = formatErrorMessage(error);
 			return {
 				...result,
@@ -39,21 +43,23 @@ async function askLLM(config, payload) {
 	}
 }
 
-async function requestLLMWithRoute(route, payload) {
+async function requestLLMWithRoute(route, payload, options = {}) {
 	validateConfig(route.config);
 
 	const endpoints = createEndpointCandidates(route.config.baseURL, 'chat/completions');
-	const maxRetries = Number(route.config.maxRetries || 0);
-	const messageImageUrls = await prepareMessageImageUrls(route.imageUrls, route.modelMode);
+	const maxRetries = Math.max(0, Math.min(3, Number.parseInt(route.config.maxRetries, 10) || 0));
+	const messageImageUrls = await prepareMessageImageUrls(route.imageUrls, route.modelMode, options);
 	let lastError;
 
 	for (let attempt = 0; attempt <= maxRetries; attempt++) {
+		if (options.signal?.aborted) throw options.signal.reason instanceof Error ? options.signal.reason : new Error('请求已取消');
 		for (const endpoint of endpoints) {
 			try {
 				const content = await requestChatCompletion(endpoint, route.config, payload, {
 					useJsonResponseFormat: route.config.useJsonResponseFormat !== false,
 					modelMode: route.modelMode,
-					imageUrls: messageImageUrls
+					imageUrls: messageImageUrls,
+					signal: options.signal
 				});
 				return withRouteMeta(normalizeModelAnswer(content, payload), route);
 			} catch (error) {
@@ -63,7 +69,8 @@ async function requestLLMWithRoute(route, payload) {
 					const content = await requestChatCompletion(endpoint, route.config, payload, {
 						useJsonResponseFormat: false,
 						modelMode: route.modelMode,
-						imageUrls: messageImageUrls
+						imageUrls: messageImageUrls,
+						signal: options.signal
 					});
 					return withRouteMeta(normalizeModelAnswer(content, payload), route);
 				}
@@ -73,7 +80,7 @@ async function requestLLMWithRoute(route, payload) {
 			}
 		}
 		if (!isRetryable(lastError) || attempt >= maxRetries) break;
-		await sleep(600 * (attempt + 1));
+		await sleep(600 * (attempt + 1), options.signal);
 	}
 
 	throw lastError;
@@ -119,7 +126,7 @@ async function testVisionLLMConnection(config) {
 	};
 }
 
-async function reviewLLMAnswer(config, payload, primaryResult) {
+async function reviewLLMAnswer(config, payload, primaryResult, options = {}) {
 	const reviewConfig = {
 		...config,
 		temperature: 0,
@@ -127,13 +134,9 @@ async function reviewLLMAnswer(config, payload, primaryResult) {
 			`${config.systemPrompt || ''}\n\n` +
 			'你正在进行答案复核。请独立重新解题，不要默认相信上一轮答案。仍然只返回严格 JSON。'
 	};
-	const reviewResult = await askLLM(reviewConfig, {
-		...payload,
-		question:
-			`${payload.question}\n\n` +
-			`上一轮标准化答案：${primaryResult.answer}\n` +
-			'请重新判断正确答案；如果上一轮答案错误，请返回你认为正确的答案。'
-	});
+	// Do not show the first answer: the second pass must solve the original
+	// question independently rather than rationalize an existing answer.
+	const reviewResult = await askLLM(reviewConfig, payload, options);
 	return {
 		checked: true,
 		passed: compareAnswers(payload.type, primaryResult.answer, reviewResult.answer),
@@ -265,7 +268,10 @@ function createConfigError(message) {
 
 function resolveModelRoute(config, payload) {
 	const imageUrls = limitImageUrls(payload.imageUrls || [], config.visionMaxImages);
-	if (!imageUrls.length || !config.autoVisionEnabled) {
+	if (imageUrls.length && config.autoVisionEnabled === false) {
+		throw imageInputError('检测到图片题，但图片识别已关闭，不能在缺少图片内容的情况下自动作答', 'VISION_DISABLED');
+	}
+	if (!imageUrls.length) {
 		return {
 			config,
 			modelMode: 'text',
@@ -327,20 +333,36 @@ function withRouteMeta(result, route) {
 
 function limitImageUrls(imageUrls, maxImages) {
 	const limit = Math.max(1, Math.min(8, Number.parseInt(maxImages, 10) || 4));
-	return [...new Set(imageUrls.map(String).filter(Boolean))].slice(0, limit);
+	if (!Array.isArray(imageUrls)) throw imageInputError('图片列表必须是数组', 'INVALID_IMAGE_INPUT');
+	const unique = [...new Set(imageUrls.map((value) => String(value || '').trim()).filter(Boolean))];
+	if (unique.length > limit) {
+		throw imageInputError(`本题包含 ${unique.length} 张图片，超过视觉模型配置上限 ${limit} 张；为避免漏图作答，已停止本次分析`, 'VISION_IMAGE_LIMIT');
+	}
+	return unique;
 }
 
-async function prepareMessageImageUrls(imageUrls, modelMode) {
+async function prepareMessageImageUrls(imageUrls, modelMode, options = {}) {
 	if (!isVisionRouteMode(modelMode)) return [];
 	const urls = imageUrls || [];
-	return Promise.all(urls.map((url) => prepareMessageImageUrl(url)));
+	return waitForSignal(Promise.all(urls.map((url) => prepareMessageImageUrl(url, options))), options.signal);
 }
 
-async function prepareMessageImageUrl(url) {
+async function prepareMessageImageUrl(url, options = {}) {
 	const value = String(url || '').trim();
-	if (!value || value.startsWith('data:image/')) return value;
-	if (!/^https?:\/\//i.test(value)) return value;
-	const cached = getImageCache(value);
+	if (options.signal?.aborted) throw options.signal.reason || new Error('请求已取消');
+	if (/^data:image\//i.test(value)) {
+		const matched = value.match(/^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/]*={0,2})$/i);
+		if (!matched || !matched[2] || matched[2].length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) {
+			throw imageInputError('图片数据为空、格式无效或超过 8 MiB', 'INVALID_IMAGE_INPUT');
+		}
+		const bytes = Buffer.from(matched[2], 'base64');
+		if (bytes.toString('base64').replace(/=+$/, '') !== matched[2].replace(/=+$/, '')) {
+			throw imageInputError('图片 Base64 数据无效', 'INVALID_IMAGE_INPUT');
+		}
+		return normalizeImageBytes(bytes);
+	}
+	if (!/^https?:\/\//i.test(value)) throw imageInputError('图片地址必须为 HTTP、HTTPS 或 Base64 图片数据', 'INVALID_IMAGE_INPUT');
+	const cached = options.forceRefresh ? undefined : getImageCache(value);
 	if (cached) return cached;
 	const pending = runLimitedImageDownload(() => downloadImageAsDataUrl(value))
 		.then((dataUrl) => {
@@ -372,20 +394,31 @@ async function downloadImageAsDataUrl(url) {
 			throw new Error(`HTTP ${response.status}`);
 		}
 
-		const contentType = normalizeImageContentType(response.headers.get('content-type'), url);
-		const buffer = Buffer.from(await response.arrayBuffer());
-		if (buffer.length === 0) {
-			throw new Error('图片内容为空');
+		const contentType = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+		if (contentType && !contentType.startsWith('image/') && contentType !== 'application/octet-stream') {
+			throw imageInputError('图片地址返回的不是图片，可能需要登录或链接已失效', 'IMAGE_UNAVAILABLE');
 		}
-		if (buffer.length > 8 * 1024 * 1024) {
-			throw new Error(`图片过大：${Math.round(buffer.length / 1024 / 1024)}MB`);
+		const declaredLength = Number(response.headers.get('content-length') || 0);
+		if (declaredLength > MAX_IMAGE_BYTES) throw imageInputError('图片超过 8 MiB 限制', 'INVALID_IMAGE_INPUT');
+		const chunks = [];
+		let totalBytes = 0;
+		for await (const chunk of response.body || []) {
+			totalBytes += chunk.byteLength;
+			if (totalBytes > MAX_IMAGE_BYTES) {
+				controller.abort();
+				throw imageInputError('图片超过 8 MiB 限制', 'INVALID_IMAGE_INPUT');
+			}
+			chunks.push(Buffer.from(chunk));
 		}
-		return `data:${contentType};base64,${buffer.toString('base64')}`;
+		return await normalizeImageBytes(Buffer.concat(chunks));
 	} catch (error) {
 		if (error.name === 'AbortError') {
 			throw new Error(`本地客户端下载图片超时：${url}`);
 		}
-		throw new Error(`本地客户端下载图片失败：${formatErrorMessage(error)}（图片地址：${url}）`);
+		const failure = new Error(`本地客户端下载图片失败：${formatErrorMessage(error)}（图片地址：${url}）`);
+		failure.code = error.code || 'IMAGE_UNAVAILABLE';
+		failure.status = error.status || 422;
+		throw failure;
 	} finally {
 		clearTimeout(timer);
 	}
@@ -394,6 +427,10 @@ async function downloadImageAsDataUrl(url) {
 function getImageCache(url) {
 	const entry = imageDataUrlCache.get(url);
 	if (!entry) return undefined;
+	if (entry.expiresAt <= Date.now()) {
+		deleteImageCache(url);
+		return undefined;
+	}
 	imageDataUrlCache.delete(url);
 	imageDataUrlCache.set(url, entry);
 	return entry.value;
@@ -403,7 +440,8 @@ function setImageCache(url, value, bytes = estimateImageCacheBytes(value)) {
 	deleteImageCache(url);
 	const entry = {
 		value,
-		bytes: Math.max(0, Number(bytes) || 0)
+		bytes: Math.max(0, Number(bytes) || 0),
+		expiresAt: Date.now() + IMAGE_CACHE_TTL_MS
 	};
 	imageDataUrlCache.set(url, entry);
 	imageDataUrlCacheBytes += entry.bytes;
@@ -474,17 +512,33 @@ function getImageCacheStats() {
 	};
 }
 
-function normalizeImageContentType(contentType, url) {
-	const type = String(contentType || '').split(';')[0].trim().toLowerCase();
-	if (type.startsWith('image/')) return type;
-	const matched = String(url || '')
-		.toLowerCase()
-		.match(/\.(png|jpe?g|gif|webp|bmp|svg)(?:[?#]|$)/);
-	if (matched) {
-		const ext = matched[1] === 'jpg' ? 'jpeg' : matched[1];
-		return `image/${ext}`;
+async function normalizeImageBytes(bytes) {
+	if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) {
+		throw imageInputError('图片内容为空或超过 8 MiB', 'INVALID_IMAGE_INPUT');
 	}
-	return 'image/png';
+	try {
+		const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'error' });
+		const metadata = await image.metadata();
+		// Metadata alone can succeed for a truncated file. Decode the pixels too.
+		await image.stats();
+		let format = metadata.format;
+		let output = bytes;
+		if (!['png', 'jpeg', 'webp', 'gif'].includes(format)) {
+			output = await image.png().toBuffer();
+			format = 'png';
+		}
+		if (output.length > MAX_IMAGE_BYTES) throw new Error('转换后的图片超过 8 MiB');
+		return `data:image/${format};base64,${output.toString('base64')}`;
+	} catch (error) {
+		throw imageInputError(`图片数据不能解码：${formatErrorMessage(error)}`, 'INVALID_IMAGE_INPUT');
+	}
+}
+
+function imageInputError(message, code) {
+	const error = new Error(message);
+	error.code = code;
+	error.status = 422;
+	return error;
 }
 
 function isLikelyVisionModel(model) {
@@ -496,15 +550,14 @@ function isLikelyVisionModel(model) {
 
 function buildMessages(config, payload, options) {
 	const imageUrls = isVisionRouteMode(options.modelMode) ? options.imageUrls || [] : [];
-	const promptPayload = imageUrls.length ? { ...payload, imageUrls } : payload;
-	const prompt = buildPrompt(promptPayload);
+	const prompt = buildPrompt(payload);
 	const userContent = imageUrls.length
 		? [
 				{ type: 'text', text: prompt },
-				...imageUrls.map((url) => ({
-					type: 'image_url',
-					image_url: { url }
-				}))
+				...imageUrls.flatMap((url, index) => [
+					{ type: 'text', text: `图片 ${index + 1}${/^https?:\/\//i.test(payload.imageUrls?.[index] || '') ? `，对应原始引用：${payload.imageUrls[index]}` : ''}` },
+					{ type: 'image_url', image_url: { url } }
+				])
 		  ]
 		: prompt;
 
@@ -533,9 +586,10 @@ async function requestChatCompletion(endpoint, config, payload, options) {
 			body.response_format = { type: 'json_object' };
 		}
 
+		const requestSignal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
 		const response = await fetch(endpoint, {
 			method: 'POST',
-			signal: controller.signal,
+			signal: requestSignal,
 			headers: {
 				'Content-Type': 'application/json',
 				Authorization: `Bearer ${config.apiKey}`
@@ -565,6 +619,7 @@ async function requestChatCompletion(endpoint, config, payload, options) {
 		if (!content) throw new Error('大模型返回内容为空');
 		return content;
 	} catch (error) {
+		if (options.signal?.aborted) throw options.signal.reason instanceof Error ? options.signal.reason : error;
 		if (error.name === 'AbortError') {
 			throw new Error('大模型请求超时，请检查网络或调大超时时间');
 		}
@@ -703,8 +758,29 @@ function isRetryable(error) {
 	return error.status === 429 || error.status >= 500;
 }
 
-function sleep(ms) {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal) {
+	return waitForSignal(new Promise((resolve) => {
+		const timer = setTimeout(resolve, ms);
+		timer.unref?.();
+	}), signal);
+}
+
+function waitForSignal(promise, signal) {
+	if (!signal) return promise;
+	return new Promise((resolve, reject) => {
+		const abort = () => {
+			cleanup();
+			reject(signal.reason instanceof Error ? signal.reason : new Error('请求已取消'));
+		};
+		const cleanup = () => signal.removeEventListener('abort', abort);
+		if (signal.aborted) {
+			promise.catch(() => {});
+			abort();
+			return;
+		}
+		signal.addEventListener('abort', abort, { once: true });
+		promise.then((value) => { cleanup(); resolve(value); }, (error) => { cleanup(); reject(error); });
+	});
 }
 
 function compareAnswers(type, left, right) {

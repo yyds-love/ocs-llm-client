@@ -1,6 +1,6 @@
 # 本地题库服务
 
-这是移动题库产品的本地优先工作台。它负责软件内模型配置、批量接收题库图片、保存导入任务、通过视觉模型提取并回答多道题、持久化题目，以及在调用 AI 前优先执行快速数据库检索。
+这是移动题库产品的本地优先工作台。它负责软件内模型配置、批量接收题库图片和文档、保存导入任务、提取原文题目与答案并进行人工复核、持久化题目，以及在调用 AI 前优先执行快速数据库检索。
 
 ## 当前能力
 
@@ -8,7 +8,10 @@
 - 题目规范化、SHA-256 去重、中文三元组模糊检索
 - 单题和批量题目录入
 - 数据库优先答题，未命中时调用 OpenAI 兼容模型
-- 多图片上传、真实进度显示与持久化导入任务
+- 图片、DOCX、XLSX、CSV 混合上传，逐文件进度、来源证据与可恢复导入任务
+- DOCX 正文/表格/嵌图、XLSX 多工作表/合并单元格/公式缓存/嵌图、UTF-8/GB18030 CSV 解析
+- 缺失答案保持未知；AI 补答案默认关闭，开启后仍须人工确认；答案冲突需显式确认替换
+- 受限 worker 解析 Office 文档，限制归档大小、条目数和解析时长；不执行公式或访问文档外链
 - JPG/JPEG/JPE/JFIF、PNG、WebP、GIF、TIFF/TIF 和 AVIF 图片内容识别，不依赖浏览器上报的文件类型
 - 图片自动旋转、低分辨率放大、对比度增强、锐化和长图重叠切片
 - 视觉模型按图片区域串行识别题干、题型、选项和答案
@@ -22,7 +25,7 @@
 - 后台视觉识别默认不限思考时间，区域结果即时入库，服务重启只恢复未完成区域
 - 中转故障使用幂等键、`Retry-After` 和指数退避串行重试，任务可主动取消后继续
 - 未配置视觉模型时保留任务并等待重试
-- 移动优先的搜题、图片导入、任务状态和模型配置界面
+- 移动优先的搜题、混合文件导入、任务状态和模型配置界面
 - Android 悬浮搜题支持打开即检查服务器、显示目标主机、逐条浏览多个匹配结果并返回主应用
 - API Key 加密保存、掩码显示、模型列表和连接测试
 
@@ -49,17 +52,21 @@ npm start
 - `POST /api/questions/bulk`：批量保存题目
 - `GET /api/questions/search?q=关键词`：模糊检索
 - `POST /api/answer`：先查数据库，未命中再调用 AI
-- `POST /api/imports`：使用 `images` 字段批量上传图片
+- `POST /api/imports`：新客户端使用 multipart `files` 字段上传图片、DOCX、XLSX、CSV 混合文件；旧客户端 `images` 和 `image` 字段继续兼容
 - `GET /api/imports/:id`：查询识别状态
 - `GET /api/imports/:id/results`：查看已入库、待确认和重复跳过的逐题结果
 - `POST /api/imports/:id/review`：确认或修正一道待确认题并直接入库
 - `POST /api/imports/:id/process`：重新处理导入任务
 - `POST /api/imports/:id/cancel`：取消正在运行的任务并保留已完成区域
-- `POST /api/imports/:id/questions`：保存人工修正后的识别结果
+- `POST /api/imports/:id/questions`：兼容旧图片任务的批量修正；`files` 任务须使用 `/review` 逐题确认，以保留来源和冲突记录
 
 导入任务的 `progress` 字段包含当前阶段、已完成区域数、总区域数和提示文字。视觉导入默认不设置应用侧总思考超时；`VISION_CONNECT_TIMEOUT_MS` 只限制 DNS/TCP/TLS 建连阶段。任务可通过取消接口或工作台按钮主动终止。中转错误只对未完成区域串行重试，并使用区域幂等键降低重复计费风险。
 
-上传接口支持 `multipart/form-data`，字段名为 `images`；也支持包含 `name`、`mimeType` 和 `dataBase64` 的 JSON 数组，便于移动端早期联调。服务端会以图片内容特征为准规范化格式，因此空 MIME 或错误 MIME 不会阻止有效图片上传。当前 Sharp 构建不具备 BMP 和 HEIC/HEIF 解码能力，这些格式会在上传阶段返回明确错误，不会等到识别中途才失败。
+上传接口支持 `multipart/form-data`。新客户端以 `files` 上传混合文件；旧图片客户端可继续使用 `images`，也可使用包含 `name`、`mimeType` 和 `dataBase64` 的图片 JSON 数组。服务器限制单批 24 个文件（最多 20 张直接上传图片）、单文件 12 MiB、请求 30 MiB（可通过 `.env` 配置）；Office 解压、条目、题目数和解析时间也有独立上限。DOC/DOCM、XLS/XLSM、损坏或加密文档会明确报错，需另存为 DOCX/XLSX。只读取工作簿已保存的公式结果，不运行公式。DOCX 页眉页脚、脚注、修订视图和复杂浮动文本框不属于首版解析范围。
+
+原件默认在普通完成任务后 7 天清理；待确认、失败、部分失败和取消任务保留 30 天，活动任务不清理。任务期限可通过 `COMPLETED_IMPORT_RETENTION_DAYS` 和 `REVIEW_IMPORT_RETENTION_DAYS` 修改。冲突题需在待确认界面勾选替换已有答案，原有来源证据会随本次导入保留。
+
+设计和实现细节见 [DOCUMENT_IMPORT_DESIGN.md](DOCUMENT_IMPORT_DESIGN.md) 与 [DOCUMENT_IMPORT_IMPLEMENTATION.md](DOCUMENT_IMPORT_IMPLEMENTATION.md)。
 
 ## 开发验证
 
@@ -67,9 +74,10 @@ npm start
 npm run check
 npm test
 npm run test:ui
+npm run test:ui:documents
 ```
 
-测试覆盖 SQLite 去重、中文模糊搜索、数据库优先答题、多图片导入、断点恢复、导入确认、桌面与手机分页布局，以及缺少视觉配置时的安全等待行为。
+测试覆盖 SQLite 迁移和去重、文档解析安全限制、来源与冲突确认、断点恢复、多图片导入、缺少视觉配置时的安全等待行为。`test:ui:documents` 使用隔离临时数据库、本地服务和原生接口桩验证混合文件导入及手机/桌面界面；它需要本地 Chrome（可通过 `BROWSER_PATH` 指定），不调用真实模型服务，也不替代 Android 真机文件选择验证。
 
 ## 远程迁移
 

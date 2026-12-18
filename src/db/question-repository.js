@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const { createQuestionRecord, normalizeSearchText } = require('../domain/question-record');
 
 class QuestionRepository {
@@ -7,14 +8,22 @@ class QuestionRepository {
 
 	upsert(input) {
 		const record = createQuestionRecord(input);
-		const existing = this.database.prepare('SELECT * FROM questions WHERE fingerprint = ?').get(record.fingerprint);
+		const matches = this.database.prepare('SELECT * FROM questions WHERE fingerprint_v2 = ? LIMIT 2').all(record.fingerprintV2);
+		if (matches.length > 1) {
+			const error = new Error('该题目与题库中的多道历史题目存在规范化冲突，需要人工核对');
+			error.status = 409;
+			error.code = 'QUESTION_IDENTITY_CONFLICT';
+			throw error;
+		}
+		const legacyMatch = matches.length ? null : this.database.prepare('SELECT * FROM questions WHERE fingerprint = ?').get(record.fingerprint);
+		const existing = matches[0] || (legacyMatch?.fingerprint_v2 === record.fingerprintV2 ? legacyMatch : null);
 		const now = new Date().toISOString();
 
 		if (existing) {
 			this.database
 				.prepare(`
 					UPDATE questions
-					SET question_text = ?, normalized_text = ?, type = ?, options_json = ?,
+					SET question_text = ?, normalized_text = ?, normalized_text_v2 = ?, fingerprint_v2 = ?, type = ?, options_json = ?,
 						answer = ?, explanation = ?, confidence = ?, source = ?,
 						import_id = COALESCE(?, import_id), updated_at = ?
 					WHERE id = ?
@@ -22,6 +31,8 @@ class QuestionRepository {
 				.run(
 					record.questionText,
 					record.normalizedText,
+					record.normalizedTextV2,
+					record.fingerprintV2,
 					record.type,
 					JSON.stringify(record.options),
 					record.answer || existing.answer,
@@ -35,18 +46,27 @@ class QuestionRepository {
 			return this.getById(existing.id);
 		}
 
+		if (legacyMatch) {
+			record.fingerprint = crypto
+				.createHash('sha256')
+				.update(`identity-v2:${record.fingerprint}:${record.fingerprintV2}`)
+				.digest('hex');
+		}
+
 		this.database
 			.prepare(`
 				INSERT INTO questions (
-					id, fingerprint, question_text, normalized_text, type, options_json,
+					id, fingerprint, fingerprint_v2, question_text, normalized_text, normalized_text_v2, type, options_json,
 					answer, explanation, confidence, source, import_id, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`)
 			.run(
 				record.id,
 				record.fingerprint,
+				record.fingerprintV2,
 				record.questionText,
 				record.normalizedText,
+				record.normalizedTextV2,
 				record.type,
 				JSON.stringify(record.options),
 				record.answer,
@@ -97,8 +117,19 @@ class QuestionRepository {
 
 
 	findExact(input) {
+		const matches = this.findExactCandidates(input);
+		return matches.length === 1 ? matches[0] : null;
+	}
+
+	findExactCandidates(input) {
 		const record = createQuestionRecord(input);
-		return mapQuestion(this.database.prepare('SELECT * FROM questions WHERE fingerprint = ?').get(record.fingerprint));
+		const matches = this.database
+			.prepare('SELECT * FROM questions WHERE fingerprint_v2 = ? LIMIT 3')
+			.all(record.fingerprintV2)
+			.map(mapQuestion);
+		if (matches.length) return matches;
+		const legacy = this.database.prepare('SELECT * FROM questions WHERE fingerprint = ?').get(record.fingerprint);
+		return legacy?.fingerprint_v2 === record.fingerprintV2 ? [mapQuestion(legacy)] : [];
 	}
 
 	search(query, options = {}) {
@@ -203,6 +234,7 @@ function mapQuestion(row) {
 	if (!row) return null;
 	return {
 		id: row.id,
+		fingerprintV2: row.fingerprint_v2 || null,
 		question: row.question_text,
 		type: row.type,
 		options: parseJsonArray(row.options_json),

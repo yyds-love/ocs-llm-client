@@ -17,6 +17,8 @@ const { createVerticalRegions, preprocessQuestionImage } = require('../src/servi
 const { ModelSettingsStore } = require('../src/services/model-settings-store');
 const { QuestionService } = require('../src/services/question-service');
 const { detectImageFormat, saveUploadedImages } = require('../src/services/upload-service');
+const { AppBundleStore } = require('../src/services/app-bundle-store');
+const crypto = require('node:crypto');
 
 test('question repository deduplicates and fuzzy-searches Chinese questions', () => {
 	const context = createContext();
@@ -862,11 +864,12 @@ test('import results separate pending review, duplicate, and saved questions bef
 			total: 3,
 			saved: 1,
 			confirmed: 0,
-			duplicate: 1,
-			pendingReview: 1,
+			duplicate: 0,
+			pendingReview: 2,
 			emptyRegions: 0
 		});
-		assert.equal(before.items.find((item) => item.status === 'duplicate').matchedQuestion.answer, '正确');
+		const conflict = before.items.find((item) => item.answerConflict);
+		assert.equal(conflict.matchedQuestion.answer, '正确');
 
 		const server = createApiServer(context);
 		await listen(server);
@@ -874,22 +877,36 @@ test('import results separate pending review, duplicate, and saved questions bef
 			const baseURL = `http://127.0.0.1:${server.address().port}`;
 			const listed = await requestJson(`${baseURL}/api/imports/${job.id}/results`);
 			assert.equal(listed.status, 200);
-			const pending = listed.data.items.find((item) => item.status === 'pending_review');
+			const pending = listed.data.items.find((item) => item.question === '这道低置信度题需要确认');
 			assert.equal(pending.proposedAnswer, '正确');
 			const pendingMenu = await requestJson(`${baseURL}/api/reviews/pending?limit=10&offset=0`);
 			assert.equal(pendingMenu.status, 200);
-			assert.equal(pendingMenu.data.total, 1);
+			assert.equal(pendingMenu.data.total, 2);
 			assert.equal(pendingMenu.data.items[0].importId, job.id);
 			const confirmed = await requestJson(`${baseURL}/api/imports/${job.id}/review`, {
 				method: 'POST',
 				body: { resultId: pending.id, question: { question: pending.question, answer: '正确' } }
 			});
 			assert.equal(confirmed.status, 200);
-			assert.equal(confirmed.data.import.status, 'completed');
-			assert.equal(confirmed.data.results.summary.pendingReview, 0);
+			assert.equal(confirmed.data.import.status, 'needs_review');
+			assert.equal(confirmed.data.results.summary.pendingReview, 1);
 			assert.equal(confirmed.data.results.summary.confirmed, 1);
 			assert.equal(context.questions.count(), 3);
 			assert.equal(context.questions.findExact({ question: pending.question, type: pending.type }).answer, '正确');
+			const conflictResult = confirmed.data.results.items.find((item) => item.answerConflict);
+			const conflictRejected = await requestJson(`${baseURL}/api/imports/${job.id}/review`, {
+				method: 'POST',
+				body: { resultId: conflictResult.id, question: { question: conflictResult.question, answer: '错误' } }
+			});
+			assert.equal(conflictRejected.status, 409);
+			assert.equal(context.questions.getById(existing.id).answer, '正确');
+			const conflictConfirmed = await requestJson(`${baseURL}/api/imports/${job.id}/review`, {
+				method: 'POST',
+				body: { resultId: conflictResult.id, question: { question: conflictResult.question, answer: '错误' }, conflictResolution: 'replace' }
+			});
+			assert.equal(conflictConfirmed.status, 200);
+			assert.equal(context.questions.getById(existing.id).answer, '错误');
+			assert.equal(conflictConfirmed.data.import.status, 'completed');
 			const emptyPendingMenu = await requestJson(`${baseURL}/api/reviews/pending?limit=10&offset=0`);
 			assert.equal(emptyPendingMenu.data.total, 0);
 		} finally {
@@ -968,6 +985,47 @@ test('API token protects mobile endpoints while health remains public', async ()
 			(await requestJson(`${baseURL}/api/questions/search?q=test`, { headers: { Authorization: 'Bearer test-api-token' } })).status,
 			200
 		);
+	} finally {
+		await closeServer(server);
+		context.close();
+	}
+});
+
+test('OTA update endpoints stay public, serve the bundle, and block path traversal', async () => {
+	const context = createContext();
+	context.config.apiToken = 'test-api-token';
+	fs.mkdirSync(context.config.bundleDir, { recursive: true });
+	const bundleBytes = Buffer.from('PK fake web bundle payload');
+	const checksum = crypto.createHash('sha256').update(bundleBytes).digest('hex');
+	fs.writeFileSync(path.join(context.config.bundleDir, 'web-9.9.9.zip'), bundleBytes);
+	fs.writeFileSync(
+		path.join(context.config.bundleDir, 'manifest.json'),
+		JSON.stringify({ version: '9.9.9', notes: '测试更新包', file: 'web-9.9.9.zip', checksum, size: bundleBytes.length }),
+		'utf8'
+	);
+	const server = createApiServer(context);
+	await listen(server);
+	const baseURL = `http://127.0.0.1:${server.address().port}`;
+	try {
+		// The update manifest must be reachable without the API token because the
+		// bundle carries no secrets and integrity is enforced by the checksum.
+		const latest = await requestJson(`${baseURL}/api/app/latest`);
+		assert.equal(latest.status, 200);
+		assert.equal(latest.data.version, '9.9.9');
+		assert.equal(latest.data.checksum, checksum);
+		assert.equal(latest.data.url, '/bundles/web-9.9.9.zip');
+
+		const download = await fetch(`${baseURL}/bundles/web-9.9.9.zip`);
+		assert.equal(download.status, 200);
+		const downloaded = Buffer.from(await download.arrayBuffer());
+		assert.equal(crypto.createHash('sha256').update(downloaded).digest('hex'), checksum);
+
+		// Encoded traversal still ends in .zip so it reaches resolveBundleFile's guard.
+		const traversal = await fetch(`${baseURL}/bundles/..%2F..%2Fsecret.zip`);
+		assert.equal(traversal.status, 404);
+
+		const missing = await fetch(`${baseURL}/bundles/web-0.0.0.zip`);
+		assert.equal(missing.status, 404);
 	} finally {
 		await closeServer(server);
 		context.close();
@@ -1130,17 +1188,20 @@ function createContext() {
 		minConfidence: 0.75,
 		reviewEnabled: false
 	};
+	const bundleDir = path.join(dataDir, 'bundles');
 	const config = {
 		allowedOrigins: [],
 		maxRequestBytes: 1024 * 1024,
 		maxImagesPerImport: 10,
 		searchLimit: 10,
-		uploadDir: path.join(dataDir, 'uploads')
+		uploadDir: path.join(dataDir, 'uploads'),
+		bundleDir
 	};
 	const questionService = new QuestionService({ questions, modelConfig, searchAnswerThreshold: 0.8 });
 	const importProcessor = new ImportProcessor({ imports, questions, modelConfig });
 	const importResults = new ImportResultService({ imports, questions, questionService });
 	const modelSettings = new ModelSettingsStore({ dataDir, defaults: modelConfig });
+	const appBundles = new AppBundleStore({ bundleDir });
 	Object.assign(modelConfig, modelSettings.load());
 
 	return {
@@ -1153,6 +1214,7 @@ function createContext() {
 		importProcessor,
 		importResults,
 		modelSettings,
+		appBundles,
 		modelConfig,
 		close() {
 			database.close();

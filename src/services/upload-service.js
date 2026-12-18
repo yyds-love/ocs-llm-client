@@ -47,6 +47,12 @@ const EXTENSION_HINTS = new Map([
 const AVIF_BRANDS = new Set(['avif', 'avis']);
 const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1']);
 
+const DOCUMENT_EXTENSIONS = Object.freeze({
+	'.docx': { kind: 'docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+	'.xlsx': { kind: 'xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+	'.csv': { kind: 'csv', mimeType: 'text/csv' }
+});
+
 function saveUploadedImages(files, options) {
 	if (!Array.isArray(files) || files.length === 0) throw httpError(400, '至少上传一张图片');
 	if (files.length > options.maxImages) throw httpError(400, `单次最多上传 ${options.maxImages} 张图片`);
@@ -58,6 +64,9 @@ function saveUploadedImages(files, options) {
 	try {
 		for (const file of files) {
 			if (!Buffer.isBuffer(file.bytes) || file.bytes.length === 0) throw httpError(400, '图片内容为空');
+			if (options.maxFileBytes && file.bytes.length > options.maxFileBytes) {
+				throw httpError(413, `图片文件超过 ${Math.round(options.maxFileBytes / 1024 / 1024)} MB 限制`);
+			}
 			const format = resolveImageFormat(file);
 
 			const id = crypto.randomUUID();
@@ -76,6 +85,91 @@ function saveUploadedImages(files, options) {
 		fs.rmSync(targetDir, { recursive: true, force: true });
 		throw error;
 	}
+}
+
+function saveUploadedFiles(files, options) {
+	if (!Array.isArray(files) || files.length === 0) throw httpError(400, '至少上传一个文件');
+	if (files.length > options.maxFiles) throw httpError(413, `单次最多上传 ${options.maxFiles} 个文件`);
+	const imageCount = files.filter((file) => EXTENSION_HINTS.has(path.extname(String(file.name || '')).toLowerCase())).length;
+	if (imageCount > options.maxImages) throw httpError(413, `单次最多上传 ${options.maxImages} 张图片`);
+
+	const targetDir = path.join(options.uploadDir, options.importId);
+	const savedPaths = [];
+	const saved = [];
+	try {
+		for (const file of files) {
+			const originalName = sanitizeName(file.name || '未命名文件');
+			const id = crypto.randomUUID();
+			try {
+				if (!Buffer.isBuffer(file.bytes) || file.bytes.length === 0) throw httpError(400, '文件内容为空');
+				if (file.bytes.length > options.maxFileBytes) throw httpError(413, `文件超过 ${Math.round(options.maxFileBytes / 1024 / 1024)} MB 限制`);
+				const extension = path.extname(originalName).toLowerCase();
+				let kind;
+				let mimeType;
+				let storedExtension;
+				if (EXTENSION_HINTS.has(extension)) {
+					const format = resolveImageFormat(file);
+					kind = 'image';
+					mimeType = format.mimeType;
+					storedExtension = format.extension;
+				} else if (DOCUMENT_EXTENSIONS[extension]) {
+					const document = DOCUMENT_EXTENSIONS[extension];
+					if (extension !== '.csv' && !hasZipSignature(file.bytes)) throw httpError(415, '文件内容与扩展名不匹配或文件已损坏');
+					if (extension === '.csv' && file.bytes.includes(0)) throw httpError(415, 'CSV 包含二进制内容，无法作为文本表格读取');
+					validateMimeHint(file.mimeType, document.mimeType, originalName);
+					kind = document.kind;
+					mimeType = document.mimeType;
+					storedExtension = extension;
+				} else if (['.doc', '.xls', '.docm', '.xlsm'].includes(extension)) {
+					throw httpError(415, `${extension.slice(1).toUpperCase()} 暂不支持，请另存为 DOCX 或 XLSX`);
+				} else {
+					throw httpError(415, `不支持的文件格式：${originalName}`);
+				}
+
+				fs.mkdirSync(targetDir, { recursive: true });
+				const storedPath = path.join(targetDir, `${id}${storedExtension}`);
+				fs.writeFileSync(storedPath, file.bytes, { flag: 'wx' });
+				savedPaths.push(storedPath);
+				saved.push({ id, kind, originalName, storedPath, mimeType, sizeBytes: file.bytes.length, status: 'pending' });
+			} catch (error) {
+				saved.push({
+					id,
+					kind: 'unknown',
+					originalName,
+					storedPath: null,
+					mimeType: String(file.mimeType || ''),
+					sizeBytes: Buffer.isBuffer(file.bytes) ? file.bytes.length : 0,
+					status: 'failed',
+					error: `${originalName}：${error.message || '文件校验失败'}`
+				});
+			}
+		}
+		return saved;
+	} catch (error) {
+		for (const filePath of savedPaths) fs.rmSync(filePath, { force: true });
+		throw error;
+	}
+}
+
+function hasZipSignature(bytes) {
+	return Buffer.isBuffer(bytes) && bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b &&
+		((bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06));
+}
+
+function validateMimeHint(hint, expected, fileName) {
+	const value = String(hint || '').toLowerCase().split(';')[0].trim();
+	if (!value || value === 'application/octet-stream' || value === 'application/zip') return;
+	const allowed = expected === 'text/csv'
+		? new Set(['text/csv', 'text/plain', 'application/csv', 'application/vnd.ms-excel'])
+		: new Set([
+			expected,
+			'application/zip',
+			'application/octet-stream',
+			'application/vnd.ms-office',
+			'application/x-zip-compressed',
+			'application/x-7z-compressed'
+		]);
+	if (!allowed.has(value)) throw httpError(415, `文件类型与扩展名不匹配：${fileName}`);
 }
 
 function resolveImageFormat(file) {
@@ -138,6 +232,9 @@ function unsupportedDecoderError(label) {
 
 function sanitizeName(value) {
 	const name = path.basename(String(value || 'image')).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
+	if (name.length <= 160) return name || 'image';
+	const extension = path.extname(name);
+	if (extension.length > 0 && extension.length <= 24) return `${name.slice(0, 160 - extension.length)}${extension}`;
 	return name.slice(0, 160) || 'image';
 }
 
@@ -147,4 +244,4 @@ function httpError(status, message) {
 	return error;
 }
 
-module.exports = { saveUploadedImages, detectImageFormat, hasExpectedImageSignature };
+module.exports = { saveUploadedImages, saveUploadedFiles, detectImageFormat, hasExpectedImageSignature };

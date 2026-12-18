@@ -1,11 +1,15 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
 
 const executablePath = process.env.BROWSER_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const baseURL = process.env.APP_URL || 'http://127.0.0.1:32145';
+const screenshotDirectory = process.env.UI_SCREENSHOT_DIR || path.join(os.tmpdir(), 'question-bank-ui-smoke');
 
 async function main() {
+	fs.mkdirSync(screenshotDirectory, { recursive: true });
 	const browser = await chromium.launch({ executablePath, headless: true });
 	try {
 		await verifyViewport(browser, { name: 'desktop', width: 1440, height: 900, page: 'model' });
@@ -23,6 +27,48 @@ async function main() {
 
 async function verifyViewport(browser, viewport) {
 	const page = await browser.newPage({ viewport });
+	if (viewport.page === 'review') {
+		const retriedAnswerAttempts = new Set();
+		const confirmedAnswerAttempts = new Set();
+		let manualConfirmation;
+		await page.route('**/api/answer-attempts**', async (route) => {
+			const request = route.request();
+			const pathname = new URL(request.url()).pathname;
+			const attemptId = pathname.split('/').filter(Boolean)[2];
+			if (request.method() === 'POST' && pathname.endsWith('/retry')) {
+				retriedAnswerAttempts.add(attemptId);
+				await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ id: attemptId, status: 'processing' }) });
+				return;
+			}
+			if (request.method() === 'POST' && pathname.endsWith('/confirm')) {
+				manualConfirmation = request.postDataJSON();
+				confirmedAnswerAttempts.add(attemptId);
+				await route.fulfill({
+					status: 200,
+					contentType: 'application/json',
+					body: JSON.stringify({ status: 'saved', question: { id: 'confirmed-smoke', answer: manualConfirmation.answer } })
+				});
+				return;
+			}
+			const items = [
+				{
+					id: 'answer-attempt-confirm-smoke', status: 'pending', question: '人工确认用的答题记录？', type: 'judgement', options: ['正确', '错误'],
+					previousAnswer: { answer: '旧答案', source: 'manual' }, proposedAnswer: '模型候选答案', reviewAnswer: '独立复核答案', confidence: 0.72, reviewConfidence: 0.8,
+					guard: { allowed: false, issues: ['复核结果不一致'] }, lastError: '两次模型答案不一致', attemptCount: 2, updatedAt: new Date().toISOString()
+				},
+				{
+					id: 'answer-attempt-retry-smoke', status: retriedAnswerAttempts.has('answer-attempt-retry-smoke') ? 'processing' : 'pending',
+					question: '重新分析用的答题记录？', type: 'completion', options: [], proposedAnswer: '', lastError: '上次模型请求超时', attemptCount: 1, updatedAt: new Date().toISOString()
+				},
+				{
+					id: 'answer-attempt-processing-smoke', status: 'processing', question: '已在后台处理的答题记录？', type: 'single', options: ['甲', '乙'],
+					proposedAnswer: '甲', confidence: 0.9, attemptCount: 3, updatedAt: new Date().toISOString()
+				}
+			].filter((item) => !confirmedAnswerAttempts.has(item.id));
+			await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: items.length, items }) });
+		});
+		await page.exposeFunction('getManualConfirmation', () => manualConfirmation);
+	}
 	if (viewport.native) {
 		await page.addInitScript((apiBase) => {
 			localStorage.setItem('questionBankApiBase', apiBase);
@@ -81,6 +127,16 @@ async function verifyViewport(browser, viewport) {
 			await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: items.length, total, items }) });
 		});
 	}
+	if (viewport.native) {
+		const currentVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'web', 'version.json'), 'utf8')).version;
+		await page.route('**/api/app/latest', async (route) => {
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify({ version: currentVersion, url: '/bundles/ui-smoke.zip' })
+			});
+		});
+	}
 
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
@@ -108,6 +164,27 @@ async function verifyViewport(browser, viewport) {
 	await navigation.click();
 	await page.locator(`[data-page-panel="${viewport.page}"]`).waitFor({ state: 'visible' });
 	await page.waitForTimeout(250);
+	if (viewport.page === 'review') {
+		const attempts = page.locator('#answer-attempt-list .answer-attempt-item');
+		assert.equal(await attempts.count(), 3);
+		assert.match(await attempts.first().textContent(), /旧答案.*模型候选答案.*独立复核答案/s);
+		assert.match(await attempts.first().textContent(), /两次模型答案不一致/);
+		const confirmForm = attempts.first().locator('.answer-attempt-confirm');
+		await confirmForm.locator('input').fill('人工最终答案');
+		const confirmationResponse = page.waitForResponse((response) =>
+			response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/confirm')
+		);
+		await confirmForm.getByRole('button', { name: '确认并入库', exact: true }).click();
+		assert.equal((await confirmationResponse).status(), 200);
+		assert.equal((await page.evaluate(() => window.getManualConfirmation())).answer, '人工最终答案');
+		const retryCard = page.locator('#answer-attempt-list .answer-attempt-item').filter({ hasText: '重新分析用的答题记录？' });
+		const retryResponse = page.waitForResponse((response) =>
+			response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/retry')
+		);
+		await retryCard.getByRole('button', { name: '重新分析', exact: true }).click();
+		assert.equal((await retryResponse).status(), 202);
+		await page.waitForFunction(() => document.querySelector('#answer-attempt-list .answer-attempt-item')?.textContent.includes('正在重新分析'));
+	}
 
 	if (viewport.page === 'model') {
 		await page.evaluate(() => {
@@ -133,6 +210,29 @@ async function verifyViewport(browser, viewport) {
 		assert.equal(await page.evaluate(() => isSupportedImageFile(new File(['image'], 'scan.tiff', { type: '' }))), true);
 		assert.equal(await page.evaluate(() => isSupportedImageFile(new File(['image'], 'scan.avif', { type: 'application/octet-stream' }))), true);
 		assert.equal(await page.evaluate(() => isSupportedImageFile(new File(['image'], 'scan.bmp', { type: 'image/bmp' }))), false);
+		await page.evaluate(() => {
+			const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2kAAAAASUVORK5CYII='), (character) => character.charCodeAt(0));
+			addFiles([
+				new File([png], '题目图片.png', { type: 'image/png' }),
+				new File(['question,answer'], '题库.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }),
+				new File(['question,answer'], '题库.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+				new File(['question,answer'], '题库.csv', { type: 'text/csv' })
+			]);
+		});
+		assert.equal(await page.locator('.file-item').count(), 4);
+		assert.equal(await page.locator('#ai-fill-answers').isEnabled(), true);
+		assert.equal(await page.locator('.file-kind-icon.docx').textContent(), 'DOCX');
+		assert.equal(await page.locator('.file-kind-icon.xlsx').textContent(), 'XLSX');
+		assert.equal(await page.locator('.file-kind-icon.csv').textContent(), 'CSV');
+		await page.evaluate(() => clearFiles());
+		await page.evaluate(() => renderJob({
+			id: '00000000-0000-4000-8000-000000000002', status: 'needs_review', canResume: false,
+			createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+			files: [{ originalName: '长文件名.docx', kind: 'docx', status: 'completed', sizeBytes: 100, locator: { warnings: ['文档含未处理的修订内容'] } }],
+			progress: { stage: 'needs_review', completed: 1, total: 1, percent: 100, message: '待确认' }
+		}));
+		assert.match(await page.locator('.task-file-warning').textContent(), /修订内容/);
+		assert.equal(await page.locator('.job-actions').count(), 0);
 		await page.evaluate(() => {
 			renderJob({
 				id: '00000000-0000-4000-8000-000000000001',
@@ -161,7 +261,7 @@ async function verifyViewport(browser, viewport) {
 				items: [
 					...Array.from({ length: 12 }, (_, index) => ({ id: `review-${index + 1}`, status: 'pending_review', type: 'multiple', question: index === 0 ? '银行卡包括哪些卡？' : `待确认题 ${index + 1}`, options: ['A. 现金卡', 'B. 借记卡', 'C. 信用卡'], answer: '', proposedAnswer: 'BC', confidence: 0.8, validation: { allowed: false, issues: ['模型答案需要核对选项'], warnings: [] } })),
 					{ id: 'duplicate-1', status: 'duplicate', type: 'judgement', question: '数据库中已有的题目', options: [], answer: '正确', validation: { allowed: true, issues: [], warnings: [] }, matchedQuestion: { question: '数据库中已有的题目', type: 'judgement', options: [], answer: '正确' } },
-					{ id: 'saved-1', status: 'saved', type: 'single', question: '已经入库的题目', options: ['A. 选项'], answer: 'A', validation: { allowed: true, issues: [], warnings: [] } }
+					{ id: 'saved-1', status: 'saved', type: 'single', question: '已经入库的题目', options: ['A. 选项'], answer: 'A', validation: { allowed: true, issues: [], warnings: [] }, source: { fileName: '题库.xlsx', fileKind: 'xlsx', locator: { sheetName: '练习题', range: 'A2:C2' }, evidence: '题干：已经入库的题目\n答案：A', answerSource: 'document' } }
 				]
 			};
 			state.resultFilter = 'pending_review';
@@ -180,6 +280,13 @@ async function verifyViewport(browser, viewport) {
 		await page.locator('#import-result-next').click();
 		assert.equal(await page.locator('.review-form').count(), 2);
 		assert.match(await page.locator('.import-result-header strong').first().textContent(), /^11\./);
+		await page.evaluate(() => {
+			state.resultFilter = 'saved';
+			state.importResultPage = 1;
+			renderImportResults();
+		});
+		assert.match(await page.locator('.import-source-meta').textContent(), /题库\.xlsx.*练习题.*A2:C2.*原文答案/);
+		assert.match(await page.locator('.source-evidence p').textContent(), /已经入库的题目/);
 		assert.equal(await page.locator('body').evaluate((body) => body.scrollWidth <= window.innerWidth), true);
 	}
 	if (viewport.page === 'library') {
@@ -197,7 +304,7 @@ async function verifyViewport(browser, viewport) {
 		assert.equal(await page.evaluate(() => localStorage.getItem('questionBankLibraryPageSize')), '5');
 	}
 	if (viewport.page === 'review') {
-		assert.equal(await page.locator('[data-review-count]').first().textContent(), '12');
+		assert.equal(await page.locator('[data-review-count]').first().textContent(), '14');
 		assert.equal(await page.locator('.import-result-item').count(), 10);
 		assert.equal(await page.locator('#pending-review-summary').textContent(), '12 道题等待人工确认');
 		assert.match(await page.locator('.review-issues').first().textContent(), /相邻行的答案/);
@@ -208,7 +315,7 @@ async function verifyViewport(browser, viewport) {
 		assert.equal(await page.locator('.import-result-item').count(), 2);
 		assert.match(await page.locator('.import-result-header strong').first().textContent(), /^11\./);
 	}
-	await page.screenshot({ path: path.join('D:\\tmp', `question-bank-${viewport.name}.png`), fullPage: true });
+	await page.screenshot({ path: path.join(screenshotDirectory, `question-bank-${viewport.name}.png`), fullPage: true });
 
 	const missingImages = await page.locator('img').evaluateAll((images) => images.filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src));
 	assert.deepEqual(missingImages, []);

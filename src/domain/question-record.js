@@ -12,12 +12,20 @@ function createQuestionRecord(input = {}) {
 		type: payload.type,
 		options: options.map(normalizeSearchText)
 	});
+	const normalizedTextV2 = normalizeIdentityText(payload.question);
+	const fingerprintSourceV2 = JSON.stringify({
+		question: normalizedTextV2,
+		type: payload.type,
+		options: options.map(normalizeIdentityText)
+	});
 
 	return {
 		id: String(input.id || crypto.randomUUID()),
 		fingerprint: crypto.createHash('sha256').update(fingerprintSource).digest('hex'),
+		fingerprintV2: crypto.createHash('sha256').update(fingerprintSourceV2).digest('hex'),
 		questionText: payload.question,
 		normalizedText,
+		normalizedTextV2,
 		type: payload.type,
 		options,
 		answer: normalizeAnswer(input.answer),
@@ -28,11 +36,21 @@ function createQuestionRecord(input = {}) {
 	};
 }
 
+function normalizeIdentityText(value) {
+	return String(value || '')
+		.normalize('NFKC')
+		.toLowerCase()
+		.replace(/^\s*\d{1,6}\s*[.、)）:]\s*(?!\d)/, '')
+		.replace(/^\s*[【[]?(?:单选|多选|判断|填空|简答|阅读理解|完形填空)题?[】\]]?\s*/, '')
+		.replace(/[−﹣－]/g, '-')
+		.replace(/[^\p{L}\p{N}\p{Sm}%.,/\-]/gu, '');
+}
+
 function normalizeSearchText(value) {
 	return String(value || '')
 		.normalize('NFKC')
 		.toLowerCase()
-		.replace(/^\s*\d{1,6}\s*[.、)）:]\s*/, '')
+		.replace(/^\s*\d{1,6}\s*[.、)）:]\s*(?!\d)/, '')
 		.replace(/^\s*[【[]?(?:单选|多选|判断|填空|简答|阅读理解|完形填空)题?[】\]]?\s*/, '')
 		.replace(/[^\p{L}\p{N}]+/gu, '');
 }
@@ -48,4 +66,4 @@ function normalizeConfidence(value) {
 	return Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : null;
 }
 
-module.exports = { createQuestionRecord, normalizeSearchText };
+module.exports = { createQuestionRecord, normalizeIdentityText, normalizeSearchText };

@@ -8,5 +8,15 @@
 	},
 	"android": {
 		"allowMixedContent": true
+	},
+	"plugins": {
+		"CapacitorUpdater": {
+			"autoUpdate": false,
+			"updateUrl": "",
+			"statsUrl": "",
+			"channelUrl": "",
+			"directUpdate": false,
+			"resetWhenUpdate": true
+		}
 	}
 }
